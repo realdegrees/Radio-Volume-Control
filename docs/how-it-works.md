@@ -71,6 +71,10 @@ key at all: the flag is the modifier, and `↑` / `↓` adjust while it is set.
 Gating on "is the wheel open" means the mod is active exactly when the wheel
 is, and never on foot.
 
+Xbox pads are read through Vodka's `SDL3.dll`. Vodka keeps SDL away from
+PlayStation pads and reads them over HID itself, so the mod reads the same HID
+input reports for a DualShock 4 or DualSense.
+
 If that byte ever reads something other than 0 or 1, the offset no longer
 points at the flag; the mod logs a warning and disables the gate rather than
 locking you out of the controls entirely. The keyboard then falls back to

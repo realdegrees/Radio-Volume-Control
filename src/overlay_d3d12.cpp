@@ -44,12 +44,14 @@ std::atomic<int>  g_PendingVolume{ -1 };
 std::atomic<int>  g_PendingMax{ 10 };
 std::atomic<bool> g_VolumeDirty{ false };
 std::atomic<bool> g_Held{ false };
-std::atomic<bool> g_UsingController{ false };
+std::atomic<Overlay::Prompt> g_Prompt{ Overlay::Prompt::Keyboard };
 
 // PromptFont glyphs, UTF-8.
 //   U+219E D-Pad Left   U+21D1 Xbox Y   U+21D2 Xbox B
+//   U+21E1 Triangle     U+21E2 Circle
 //   U+23F6 Arrow Up     U+23F7 Arrow Down
 const char* kPromptPad = "\xE2\x86\x9E  \xE2\x87\x91 / \xE2\x87\x92";
+const char* kPromptSony = "\xE2\x86\x9E  \xE2\x87\xA1 / \xE2\x87\xA2";
 const char* kPromptKey = "\xE2\x8F\xB6 / \xE2\x8F\xB7";
 
 const char* kPadUp     = "\xE2\x87\x91";   // Xbox Y
@@ -206,6 +208,7 @@ void LoadPromptGlyphs() {
     static const ImWchar ranges[] = {
         0x219E, 0x219E,   // D-Pad Left
         0x21D1, 0x21D2,   // Xbox Y, B
+        0x21E1, 0x21E2,   // Triangle, Circle
         0x23F6, 0x23F7,   // Arrow Up, Down
         0
     };
@@ -402,8 +405,10 @@ void RenderOverlay(IDXGISwapChain3* swap, ID3D12CommandQueue* queue) {
     HotReloadStyle();
 
     g_OverlayState.held   = g_Held.load();
-    const bool pad = g_UsingController.load();
-    g_OverlayState.prompt     = pad ? kPromptPad : kPromptKey;
+    const Overlay::Prompt prompt = g_Prompt.load();
+    g_OverlayState.prompt     = prompt == Overlay::Prompt::PlayStation ? kPromptSony
+                              : prompt == Overlay::Prompt::Xbox        ? kPromptPad
+                                                              : kPromptKey;
 
 
     if (g_VolumeDirty.exchange(false)) {
@@ -607,8 +612,8 @@ void SetHeld(bool held) {
     g_Held = held;
 }
 
-void SetController(bool usingController) {
-    g_UsingController = usingController;
+void SetPrompt(Prompt prompt) {
+    g_Prompt = prompt;
 }
 
 } // namespace Overlay

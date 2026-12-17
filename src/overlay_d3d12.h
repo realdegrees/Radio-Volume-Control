@@ -28,8 +28,9 @@ void SetVolume(int volume, int maxVolume);
 // it goes false.
 void SetHeld(bool held);
 
-// Sets which input device's button prompt the overlay shows.
-// true = controller (D-Pad Left + Y / B), false = keyboard (arrows).
-void SetController(bool usingController);
+// Which input device's button prompt the overlay shows: arrows for keyboard,
+// D-Pad Left + Y / B for Xbox, D-Pad Left + Triangle / Circle for PlayStation.
+enum class Prompt { Keyboard, Xbox, PlayStation };
+void SetPrompt(Prompt prompt);
 
 } // namespace Overlay

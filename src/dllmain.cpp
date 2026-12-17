@@ -14,7 +14,8 @@
 //
 // Controls, live while the game's radio wheel is open:
 //     Arrow Up / Arrow Down              keyboard
-//     D-Pad Left + Y / B                 controller (SDL3)
+//     D-Pad Left + Y / B                 Xbox controller (SDL3)
+//     D-Pad Left + Triangle / Circle     PlayStation controller (HID)
 //
 // Each step is one notch out of ten, i.e. 10%.
 //
@@ -25,6 +26,9 @@
 
 #include <windows.h>
 #include <tlhelp32.h>
+#include <setupapi.h>
+#include <hidsdi.h>
+#include <vector>
 #include <fstream>
 #include <string>
 #include <thread>
@@ -172,6 +176,109 @@ static void UpdateGamepadHandle() {
     if (ids && pSDL_free) pSDL_free(ids);
 }
 
+// --- PlayStation controller ------------------------------------------------
+
+// Vodka keeps SDL away from Sony pads and reads them over HID itself, so SDL
+// never lists them. The same input reports are read here: every open handle
+// gets its own copy of each report.
+static std::atomic<bool> g_SonyLeft{ false };
+static std::atomic<bool> g_SonyUp{ false };     // Triangle
+static std::atomic<bool> g_SonyDown{ false };   // Circle
+
+struct SonyPad {
+    HANDLE handle;
+    bool   dualSense;
+    bool   bluetooth;
+    USHORT reportLen;
+};
+
+// Offset of the first button byte in an input report, -1 for other reports.
+static int SonyButtonOffset(const SonyPad& pad, BYTE reportId) {
+    if (pad.dualSense) {
+        if (reportId == 0x01) return pad.bluetooth ? 5 : 8;
+        if (reportId == 0x31 && pad.bluetooth) return 9;
+        return -1;
+    }
+    if (reportId == 0x01) return 5;
+    if (reportId == 0x11) return 7;
+    return -1;
+}
+
+static bool OpenSonyPad(SonyPad& pad) {
+    GUID guid;
+    HidD_GetHidGuid(&guid);
+    HDEVINFO set = SetupDiGetClassDevsW(&guid, nullptr, nullptr,
+                                        DIGCF_PRESENT | DIGCF_DEVICEINTERFACE);
+    if (set == INVALID_HANDLE_VALUE) return false;
+
+    bool found = false;
+    SP_DEVICE_INTERFACE_DATA iface = { sizeof(iface) };
+    for (DWORD i = 0; !found && SetupDiEnumDeviceInterfaces(set, nullptr, &guid, i, &iface); i++) {
+        union {
+            SP_DEVICE_INTERFACE_DETAIL_DATA_W detail;
+            wchar_t raw[1024];
+        } buf;
+        buf.detail.cbSize = sizeof(SP_DEVICE_INTERFACE_DETAIL_DATA_W);
+        if (!SetupDiGetDeviceInterfaceDetailW(set, &iface, &buf.detail, sizeof(buf), nullptr, nullptr))
+            continue;
+
+        HANDLE h = CreateFileW(buf.detail.DevicePath, GENERIC_READ,
+                               FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+        if (h == INVALID_HANDLE_VALUE) continue;
+
+        HIDD_ATTRIBUTES attr = { sizeof(attr) };
+        PHIDP_PREPARSED_DATA parsed = nullptr;
+        if (HidD_GetAttributes(h, &attr) && attr.VendorID == 0x054C) {
+            const USHORT pid = attr.ProductID;
+            const bool dualShock4 = pid == 0x05C4 || pid == 0x09CC || pid == 0x0BA0;
+            const bool dualSense  = pid == 0x0CE6 || pid == 0x0DF2;
+            HIDP_CAPS caps = {};
+            if ((dualShock4 || dualSense) && HidD_GetPreparsedData(h, &parsed)) {
+                if (HidP_GetCaps(parsed, &caps) == HIDP_STATUS_SUCCESS && caps.InputReportByteLength > 0) {
+                    _wcslwr_s(buf.detail.DevicePath, wcslen(buf.detail.DevicePath) + 1);
+                    pad.handle    = h;
+                    pad.dualSense = dualSense;
+                    pad.bluetooth = wcsstr(buf.detail.DevicePath, L"{00001124-") != nullptr
+                                 || caps.InputReportByteLength > 64;
+                    pad.reportLen = caps.InputReportByteLength;
+                    found = true;
+                }
+                HidD_FreePreparsedData(parsed);
+            }
+        }
+        if (!found) CloseHandle(h);
+    }
+    SetupDiDestroyDeviceInfoList(set);
+    return found;
+}
+
+static void SonyPadThread() {
+    while (g_Running) {
+        SonyPad pad = {};
+        if (!OpenSonyPad(pad)) { Sleep(2000); continue; }
+        Log(pad.dualSense ? "PlayStation-controller fundet: DualSense."
+                          : "PlayStation-controller fundet: DualShock 4.");
+
+        std::vector<BYTE> report(pad.reportLen);
+        DWORD got = 0;
+        while (g_Running && ReadFile(pad.handle, report.data(), pad.reportLen, &got, nullptr)) {
+            const int at = got ? SonyButtonOffset(pad, report[0]) : -1;
+            if (at < 0 || (DWORD)at >= got) continue;
+            const BYTE buttons = report[at];
+            const BYTE hat = buttons & 0x0F;   // 0 up, clockwise in eighths
+            g_SonyLeft = hat >= 5 && hat <= 7;
+            g_SonyUp   = (buttons & 0x80) != 0;
+            g_SonyDown = (buttons & 0x40) != 0;
+        }
+
+        g_SonyLeft = false;
+        g_SonyUp   = false;
+        g_SonyDown = false;
+        CloseHandle(pad.handle);
+        Sleep(2000);
+    }
+}
+
 // --- game memory -----------------------------------------------------------
 
 static uintptr_t FindGameModuleBase() {
@@ -264,6 +371,7 @@ static void StepVolume(int delta) {
 static void ModThread() {
     LoadConfig();
     InitSDL3Controller();
+    std::thread(SonyPadThread).detach();
 
     // The game module may not be mapped yet when we are injected.
     uintptr_t base = 0;
@@ -326,7 +434,14 @@ static void ModThread() {
             }
         }
 
-        bool padHeld = held;
+        const bool sdlHeld = held;
+
+        const bool sonyHeld = g_SonyLeft.load();
+        if (sonyHeld) {
+            held = true;
+            if (g_SonyUp.load())   up   = true;
+            if (g_SonyDown.load()) down = true;
+        }
 
         const bool gateUsable = g_GateEnabled && g_WheelAddr;
         const bool wheelOpen  = RadioWheelOpen();
@@ -340,7 +455,9 @@ static void ModThread() {
         // Only act while the game's radio wheel is actually up.
         if (!wheelOpen) held = false;
 
-        if (held) Overlay::SetController(padHeld);
+        if (held) Overlay::SetPrompt(sonyHeld ? Overlay::Prompt::PlayStation
+                                   : sdlHeld  ? Overlay::Prompt::Xbox
+                                              : Overlay::Prompt::Keyboard);
 
         Overlay::SetHeld(held);
 
