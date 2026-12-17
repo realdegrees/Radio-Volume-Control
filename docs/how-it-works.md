@@ -19,12 +19,20 @@ The overlay hooks three functions with MinHook:
 | Function | Why |
 |---|---|
 | `IDXGISwapChain::Present` | draw the overlay each frame |
-| `IDXGISwapChain::ResizeBuffers` | rebuild render targets on resolution change |
-| `ID3D12CommandQueue::ExecuteCommandLists` | capture the game's command queue |
+| `IDXGIFactory::CreateSwapChain` | record the queue a swap chain is created on |
+| `IDXGIFactory2::CreateSwapChainForHwnd` | the same, for the call Vodka and Streamline use |
 
-The third is the awkward one. ImGui's D3D12 backend cannot initialise without
-the command queue, and a swap chain won't hand it over — so the only way to get
-it is to watch for the game using it.
+The factory hooks are the awkward part. D3D12 only lets a command list write a
+back buffer from the queue its swap chain was created on, and a swap chain
+won't hand that queue over afterwards. With frame generation on, the swap
+chain that reaches the real `Present` is one Streamline creates on its own
+queue, so watching which queue the game submits to picks the wrong one and the
+device is removed (`0x887A002B`). Recording the pair at creation is the only
+reliable source, and a swap chain that was not seen at creation is never drawn
+into.
+
+The back buffer is fetched and released every frame, so the overlay holds no
+reference that could block a resize or keep an old swap chain alive.
 
 Vtable addresses come from a throwaway device and swap chain created on a
 hidden window at startup; they're the same addresses the game's objects use,

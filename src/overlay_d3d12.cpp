@@ -5,14 +5,15 @@
 //
 // How it works:
 //   1. A throwaway device and swap chain are created on a hidden window, only
-//      to read the vtable addresses of IDXGISwapChain::Present / ResizeBuffers
-//      and ID3D12CommandQueue::ExecuteCommandLists. Those are the same
-//      addresses the game's objects use, since they share the system DLLs.
+//      to read the vtable addresses of IDXGISwapChain::Present and
+//      IDXGIFactory::CreateSwapChain / CreateSwapChainForHwnd. Those are the
+//      same addresses the game's objects use, since they share the system DLLs.
 //   2. MinHook detours all three.
-//   3. ExecuteCommandLists is hooked purely to capture the game's direct
-//      command queue — ImGui's D3D12 backend cannot be initialised without it,
-//      and there is no way to ask a swap chain for the queue that drives it.
-//   4. Present does the drawing, once the queue has turned up.
+//   3. The factory hooks record which command queue each swap chain is created
+//      on. A command list that writes a back buffer may only run on that
+//      queue, and there is no way to ask a swap chain for it afterwards.
+//   4. Present does the drawing, and only for a swap chain whose queue was
+//      recorded.
 // ---------------------------------------------------------------------------
 
 #include <windows.h>
@@ -60,24 +61,32 @@ std::atomic<bool> g_Ready{ false };
 HMODULE g_SelfModule = nullptr;
 
 bool g_ImGuiInitialised = false;
-bool g_InsideOurPresent = false;
 
 ID3D12Device*              g_Device       = nullptr;
-ID3D12CommandQueue*        g_Queue        = nullptr;
 ID3D12GraphicsCommandList* g_CmdList      = nullptr;
 ID3D12DescriptorHeap*      g_SrvHeap      = nullptr;
 ID3D12DescriptorHeap*      g_RtvHeap      = nullptr;
 HWND                       g_Hwnd         = nullptr;
-UINT                       g_BufferCount  = 0;
+DXGI_FORMAT                g_RtvFormat    = DXGI_FORMAT_UNKNOWN;
 UINT                       g_BackbufferW  = 0;
 UINT                       g_BackbufferH  = 0;
 
-struct FrameCtx {
-    ID3D12CommandAllocator*     Allocator  = nullptr;
-    ID3D12Resource*             Backbuffer = nullptr;
-    D3D12_CPU_DESCRIPTOR_HANDLE Rtv        = {};
+// One allocator per back-buffer index, created on first use.
+const UINT kMaxBuffers = 16;
+ID3D12CommandAllocator* g_Allocators[kMaxBuffers] = {};
+
+// Swap chains seen at creation, each with the queue it was created on. Under
+// frame generation the swap chain that reaches the real Present belongs to
+// Streamline's queue rather than the game's, and drawing into its buffers from
+// any other queue removes the device.
+struct SwapQueue {
+    void*               Swap  = nullptr;
+    ID3D12CommandQueue* Queue = nullptr;
 };
-FrameCtx* g_Frames = nullptr;
+const int kMaxSwapQueues = 8;
+SwapQueue g_SwapQueues[kMaxSwapQueues];
+int       g_NextSwapQueue = 0;
+SRWLOCK   g_SwapQueueLock = SRWLOCK_INIT;
 
 // Descriptor allocator for the font atlas textures. ImGui 1.92 can create and
 // destroy font textures on the fly, so a single descriptor is not enough.
@@ -114,14 +123,16 @@ SrvHeapAllocator g_SrvAlloc;
 // --- hook plumbing ---------------------------------------------------------
 
 typedef HRESULT (STDMETHODCALLTYPE* PresentFn)(IDXGISwapChain3*, UINT, UINT);
-typedef HRESULT (STDMETHODCALLTYPE* ResizeBuffersFn)(IDXGISwapChain3*, UINT, UINT, UINT,
-                                                     DXGI_FORMAT, UINT);
-typedef void (STDMETHODCALLTYPE* ExecuteFn)(ID3D12CommandQueue*, UINT,
-                                            ID3D12CommandList* const*);
+typedef HRESULT (STDMETHODCALLTYPE* CreateSwapChainFn)(IDXGIFactory*, IUnknown*,
+                                                       DXGI_SWAP_CHAIN_DESC*,
+                                                       IDXGISwapChain**);
+typedef HRESULT (STDMETHODCALLTYPE* CreateSwapChainForHwndFn)(
+    IDXGIFactory2*, IUnknown*, HWND, const DXGI_SWAP_CHAIN_DESC1*,
+    const DXGI_SWAP_CHAIN_FULLSCREEN_DESC*, IDXGIOutput*, IDXGISwapChain1**);
 
-PresentFn       oPresent       = nullptr;
-ResizeBuffersFn oResizeBuffers = nullptr;
-ExecuteFn       oExecute       = nullptr;
+PresentFn                oPresent                = nullptr;
+CreateSwapChainFn        oCreateSwapChain        = nullptr;
+CreateSwapChainForHwndFn oCreateSwapChainForHwnd = nullptr;
 
 void Log(const char* fmt, ...) {
     char path[MAX_PATH] = {};
@@ -142,32 +153,40 @@ void Log(const char* fmt, ...) {
 
 // --- renderer setup --------------------------------------------------------
 
-void ReleaseRenderTargets() {
-    if (!g_Frames) return;
-    for (UINT i = 0; i < g_BufferCount; i++) {
-        if (g_Frames[i].Backbuffer) { g_Frames[i].Backbuffer->Release(); g_Frames[i].Backbuffer = nullptr; }
+void RememberSwapQueue(void* swap, IUnknown* device) {
+    ID3D12CommandQueue* queue = nullptr;
+    if (!swap || !device || FAILED(device->QueryInterface(IID_PPV_ARGS(&queue)))) return;
+
+    AcquireSRWLockExclusive(&g_SwapQueueLock);
+    int slot = -1;
+    for (int i = 0; i < kMaxSwapQueues; i++)
+        if (g_SwapQueues[i].Swap == swap) { slot = i; break; }
+    if (slot < 0) {
+        slot = g_NextSwapQueue;
+        g_NextSwapQueue = (g_NextSwapQueue + 1) % kMaxSwapQueues;
     }
+    if (g_SwapQueues[slot].Queue) g_SwapQueues[slot].Queue->Release();
+    g_SwapQueues[slot].Swap  = swap;
+    g_SwapQueues[slot].Queue = queue;
+    ReleaseSRWLockExclusive(&g_SwapQueueLock);
+
+    Log("Swapchain %p oprettet paa queue %p.", swap, (void*)queue);
 }
 
-bool CreateRenderTargets(IDXGISwapChain3* swap) {
-    if (!g_Device || !g_Frames) return false;
-    const UINT inc = g_Device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
-    D3D12_CPU_DESCRIPTOR_HANDLE handle = g_RtvHeap->GetCPUDescriptorHandleForHeapStart();
-    for (UINT i = 0; i < g_BufferCount; i++) {
-        ID3D12Resource* buffer = nullptr;
-        if (FAILED(swap->GetBuffer(i, IID_PPV_ARGS(&buffer)))) return false;
-        g_Device->CreateRenderTargetView(buffer, nullptr, handle);
-        g_Frames[i].Backbuffer = buffer;
-        g_Frames[i].Rtv = handle;
-        handle.ptr += inc;
-
-        if (i == 0) {
-            D3D12_RESOURCE_DESC rd = buffer->GetDesc();
-            g_BackbufferW = (UINT)rd.Width;
-            g_BackbufferH = (UINT)rd.Height;
+// Returns the queue the swap chain was created on with a reference held, or
+// null for a swap chain that was not seen at creation.
+ID3D12CommandQueue* AcquireQueueFor(void* swap) {
+    ID3D12CommandQueue* queue = nullptr;
+    AcquireSRWLockShared(&g_SwapQueueLock);
+    for (int i = 0; i < kMaxSwapQueues; i++) {
+        if (g_SwapQueues[i].Swap == swap) {
+            queue = g_SwapQueues[i].Queue;
+            if (queue) queue->AddRef();
+            break;
         }
     }
-    return true;
+    ReleaseSRWLockShared(&g_SwapQueueLock);
+    return queue;
 }
 
 // Merges the button-prompt glyphs into the current font, so they can be drawn
@@ -217,27 +236,27 @@ void LoadFont() {
     }
 }
 
-bool InitImGui(IDXGISwapChain3* swap) {
-    if (FAILED(swap->GetDevice(IID_PPV_ARGS(&g_Device)))) {
-        Log("FEJL: swapchain GetDevice fejlede.");
+bool InitImGui(IDXGISwapChain3* swap, ID3D12CommandQueue* queue) {
+    if (FAILED(queue->GetDevice(IID_PPV_ARGS(&g_Device)))) {
+        Log("FEJL: queue GetDevice fejlede.");
         return false;
     }
 
     DXGI_SWAP_CHAIN_DESC desc = {};
     if (FAILED(swap->GetDesc(&desc))) { Log("FEJL: GetDesc fejlede."); return false; }
 
-    g_Hwnd        = desc.OutputWindow;
-    g_BufferCount = desc.BufferCount;
-    if (g_BufferCount == 0 || g_BufferCount > 16) {
-        Log("FEJL: uventet BufferCount=%u", g_BufferCount);
+    g_Hwnd      = desc.OutputWindow;
+    g_RtvFormat = desc.BufferDesc.Format;
+    if (desc.BufferCount == 0 || desc.BufferCount > kMaxBuffers) {
+        Log("FEJL: uventet BufferCount=%u", desc.BufferCount);
         return false;
     }
 
-    g_Frames = new FrameCtx[g_BufferCount];
-
+    // A single slot is enough: OMSetRenderTargets copies the descriptor when
+    // the command is recorded, so it can be rewritten for the next frame.
     D3D12_DESCRIPTOR_HEAP_DESC rtv = {};
     rtv.Type           = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
-    rtv.NumDescriptors = g_BufferCount;
+    rtv.NumDescriptors = 1;
     rtv.Flags          = D3D12_DESCRIPTOR_HEAP_FLAG_NONE;
     if (FAILED(g_Device->CreateDescriptorHeap(&rtv, IID_PPV_ARGS(&g_RtvHeap)))) {
         Log("FEJL: RTV heap fejlede."); return false;
@@ -252,21 +271,17 @@ bool InitImGui(IDXGISwapChain3* swap) {
     }
     g_SrvAlloc.Create(g_Device, g_SrvHeap);
 
-    for (UINT i = 0; i < g_BufferCount; i++) {
-        if (FAILED(g_Device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,
-                                                    IID_PPV_ARGS(&g_Frames[i].Allocator)))) {
-            Log("FEJL: CommandAllocator %u fejlede.", i); return false;
-        }
+    if (FAILED(g_Device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,
+                                                IID_PPV_ARGS(&g_Allocators[0])))) {
+        Log("FEJL: CommandAllocator fejlede."); return false;
     }
 
     if (FAILED(g_Device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT,
-                                           g_Frames[0].Allocator, nullptr,
+                                           g_Allocators[0], nullptr,
                                            IID_PPV_ARGS(&g_CmdList)))) {
         Log("FEJL: CreateCommandList fejlede."); return false;
     }
     g_CmdList->Close();
-
-    if (!CreateRenderTargets(swap)) { Log("FEJL: render targets fejlede."); return false; }
 
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
@@ -295,9 +310,10 @@ bool InitImGui(IDXGISwapChain3* swap) {
 
     ImGui_ImplDX12_InitInfo info = {};
     info.Device               = g_Device;
-    info.CommandQueue         = g_Queue;
-    info.NumFramesInFlight    = (int)g_BufferCount;
-    info.RTVFormat            = desc.BufferDesc.Format;
+    queue->AddRef();   // the backend keeps this pointer for its texture uploads
+    info.CommandQueue         = queue;
+    info.NumFramesInFlight    = (int)desc.BufferCount;
+    info.RTVFormat            = g_RtvFormat;
     info.DSVFormat            = DXGI_FORMAT_UNKNOWN;
     info.SrvDescriptorHeap    = g_SrvHeap;
     info.SrvDescriptorAllocFn = [](ImGui_ImplDX12_InitInfo*,
@@ -315,9 +331,11 @@ bool InitImGui(IDXGISwapChain3* swap) {
 
     RECT rc = {};
     GetClientRect(g_Hwnd, &rc);
-    Log("Overlay klar. Buffers=%u, format=%d, hwnd=%p, backbuffer=%ux%u, klientrect=%ldx%ld",
-        g_BufferCount, (int)desc.BufferDesc.Format, (void*)g_Hwnd,
-        g_BackbufferW, g_BackbufferH, rc.right - rc.left, rc.bottom - rc.top);
+    Log("Overlay klar. Swapchain=%p, queue=%p, buffers=%u, format=%d, hwnd=%p, "
+        "backbuffer=%ux%u, klientrect=%ldx%ld",
+        (void*)swap, (void*)queue, desc.BufferCount, (int)g_RtvFormat, (void*)g_Hwnd,
+        desc.BufferDesc.Width, desc.BufferDesc.Height,
+        rc.right - rc.left, rc.bottom - rc.top);
     return true;
 }
 
@@ -351,7 +369,36 @@ void HotReloadStyle() {
     RadioStyle_Load(path, g_OverlayStyle);
 }
 
-void RenderOverlay(IDXGISwapChain3* swap) {
+// Draws into the buffer about to be presented. The buffer is fetched and
+// released each frame, so the overlay never holds a reference that would keep a
+// swap chain alive across a resize or a re-creation.
+void RenderOverlay(IDXGISwapChain3* swap, ID3D12CommandQueue* queue) {
+    const UINT idx = swap->GetCurrentBackBufferIndex();
+    if (idx >= kMaxBuffers) return;
+
+    ID3D12Resource* buffer = nullptr;
+    if (FAILED(swap->GetBuffer(idx, IID_PPV_ARGS(&buffer)))) return;
+
+    // The ImGui pipeline is built for one device and one target format.
+    const D3D12_RESOURCE_DESC rd = buffer->GetDesc();
+    ID3D12Device* device = nullptr;
+    buffer->GetDevice(IID_PPV_ARGS(&device));
+    const bool usable = (device == g_Device) && (rd.Format == g_RtvFormat);
+    if (device) device->Release();
+
+    ID3D12CommandAllocator*& allocator = g_Allocators[idx];
+    if (usable && !allocator)
+        g_Device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,
+                                         IID_PPV_ARGS(&allocator));
+
+    if (!usable || !allocator || FAILED(allocator->Reset())) {
+        buffer->Release();
+        return;
+    }
+
+    g_BackbufferW = (UINT)rd.Width;
+    g_BackbufferH = (UINT)rd.Height;
+
     HotReloadStyle();
 
     g_OverlayState.held   = g_Held.load();
@@ -386,24 +433,20 @@ void RenderOverlay(IDXGISwapChain3* swap) {
 
     ImGui::Render();
 
-    const UINT idx = swap->GetCurrentBackBufferIndex();
-    if (idx >= g_BufferCount) return;
-    FrameCtx& frame = g_Frames[idx];
-    if (!frame.Allocator || !frame.Backbuffer) return;
-
-    frame.Allocator->Reset();
+    const D3D12_CPU_DESCRIPTOR_HANDLE rtv = g_RtvHeap->GetCPUDescriptorHandleForHeapStart();
+    g_Device->CreateRenderTargetView(buffer, nullptr, rtv);
 
     D3D12_RESOURCE_BARRIER barrier = {};
     barrier.Type                   = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
     barrier.Flags                  = D3D12_RESOURCE_BARRIER_FLAG_NONE;
-    barrier.Transition.pResource   = frame.Backbuffer;
+    barrier.Transition.pResource   = buffer;
     barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
     barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_PRESENT;
     barrier.Transition.StateAfter  = D3D12_RESOURCE_STATE_RENDER_TARGET;
 
-    g_CmdList->Reset(frame.Allocator, nullptr);
+    g_CmdList->Reset(allocator, nullptr);
     g_CmdList->ResourceBarrier(1, &barrier);
-    g_CmdList->OMSetRenderTargets(1, &frame.Rtv, FALSE, nullptr);
+    g_CmdList->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
     g_CmdList->SetDescriptorHeaps(1, &g_SrvHeap);
 
     ImGui_ImplDX12_RenderDrawData(ImGui::GetDrawData(), g_CmdList);
@@ -414,57 +457,50 @@ void RenderOverlay(IDXGISwapChain3* swap) {
     g_CmdList->Close();
 
     ID3D12CommandList* lists[] = { g_CmdList };
-    g_InsideOurPresent = true;
-    g_Queue->ExecuteCommandLists(1, lists);
-    g_InsideOurPresent = false;
+    queue->ExecuteCommandLists(1, lists);
+    buffer->Release();
 }
 
 // --- hooks -----------------------------------------------------------------
 
-void STDMETHODCALLTYPE hkExecuteCommandLists(ID3D12CommandQueue* queue, UINT count,
-                                             ID3D12CommandList* const* lists) {
-    if (!g_Queue && !g_InsideOurPresent && queue) {
-        D3D12_COMMAND_QUEUE_DESC desc = queue->GetDesc();
-        if (desc.Type == D3D12_COMMAND_LIST_TYPE_DIRECT)
-            g_Queue = queue;
-    }
-    oExecute(queue, count, lists);
+HRESULT STDMETHODCALLTYPE hkCreateSwapChain(IDXGIFactory* factory, IUnknown* device,
+                                            DXGI_SWAP_CHAIN_DESC* desc,
+                                            IDXGISwapChain** out) {
+    const HRESULT hr = oCreateSwapChain(factory, device, desc, out);
+    if (SUCCEEDED(hr) && out) RememberSwapQueue(*out, device);
+    return hr;
+}
+
+HRESULT STDMETHODCALLTYPE hkCreateSwapChainForHwnd(
+    IDXGIFactory2* factory, IUnknown* device, HWND hwnd, const DXGI_SWAP_CHAIN_DESC1* desc,
+    const DXGI_SWAP_CHAIN_FULLSCREEN_DESC* fullscreen, IDXGIOutput* output,
+    IDXGISwapChain1** out) {
+    const HRESULT hr = oCreateSwapChainForHwnd(factory, device, hwnd, desc, fullscreen,
+                                               output, out);
+    if (SUCCEEDED(hr) && out) RememberSwapQueue(*out, device);
+    return hr;
 }
 
 HRESULT STDMETHODCALLTYPE hkPresent(IDXGISwapChain3* swap, UINT interval, UINT flags) {
-    if (!g_ImGuiInitialised && g_Queue) {
-        if (InitImGui(swap)) {
-            g_ImGuiInitialised = true;
-            g_Ready = true;
-        } else {
-            // Don't retry forever on a swap chain we can't handle.
-            g_ImGuiInitialised = true;
-            Log("Overlay deaktiveret: opsaetning fejlede.");
+    if (!(flags & DXGI_PRESENT_TEST)) {
+        if (ID3D12CommandQueue* queue = AcquireQueueFor(swap)) {
+            if (!g_ImGuiInitialised) {
+                // Don't retry forever on a swap chain we can't handle.
+                g_ImGuiInitialised = true;
+                if (InitImGui(swap, queue)) g_Ready = true;
+                else Log("Overlay deaktiveret: opsaetning fejlede.");
+            }
+            if (g_Ready) RenderOverlay(swap, queue);
+            queue->Release();
         }
     }
-
-    if (g_Ready) RenderOverlay(swap);
 
     return oPresent(swap, interval, flags);
 }
 
-HRESULT STDMETHODCALLTYPE hkResizeBuffers(IDXGISwapChain3* swap, UINT count, UINT w, UINT h,
-                                          DXGI_FORMAT format, UINT flags) {
-    if (g_Ready) ReleaseRenderTargets();
-    HRESULT hr = oResizeBuffers(swap, count, w, h, format, flags);
-    if (g_Ready && SUCCEEDED(hr)) {
-        DXGI_SWAP_CHAIN_DESC desc = {};
-        if (SUCCEEDED(swap->GetDesc(&desc)) && desc.BufferCount == g_BufferCount)
-            CreateRenderTargets(swap);
-        else
-            Log("ADVARSEL: BufferCount aendrede sig ved ResizeBuffers.");
-    }
-    return hr;
-}
-
 // --- vtable discovery ------------------------------------------------------
 
-bool GetVTables(void**& swapVT, void**& queueVT) {
+bool GetVTables(void**& swapVT, void**& factoryVT) {
     WNDCLASSEXA wc = { sizeof(wc) };
     wc.lpfnWndProc   = DefWindowProcA;
     wc.hInstance     = GetModuleHandleA(nullptr);
@@ -499,8 +535,8 @@ bool GetVTables(void**& swapVT, void**& queueVT) {
 
             if (SUCCEEDED(factory->CreateSwapChainForHwnd(queue, hwnd, &sd, nullptr,
                                                           nullptr, &swap))) {
-                swapVT  = *reinterpret_cast<void***>(swap);
-                queueVT = *reinterpret_cast<void***>(queue);
+                swapVT    = *reinterpret_cast<void***>(swap);
+                factoryVT = *reinterpret_cast<void***>(factory);
                 ok = true;
             }
         }
@@ -524,24 +560,24 @@ namespace Overlay {
 bool Init(HMODULE selfModule) {
     g_SelfModule = selfModule;
 
-    void** swapVT  = nullptr;
-    void** queueVT = nullptr;
-    if (!GetVTables(swapVT, queueVT)) {
+    void** swapVT    = nullptr;
+    void** factoryVT = nullptr;
+    if (!GetVTables(swapVT, factoryVT)) {
         Log("FEJL: kunne ikke laese D3D12 vtables - overlay deaktiveret.");
         return false;
     }
 
     if (MH_Initialize() != MH_OK) { Log("FEJL: MH_Initialize."); return false; }
 
-    // IDXGISwapChain: Present = 8, ResizeBuffers = 13
-    // ID3D12CommandQueue: ExecuteCommandLists = 10
+    // IDXGISwapChain: Present = 8
+    // IDXGIFactory: CreateSwapChain = 10, IDXGIFactory2: CreateSwapChainForHwnd = 15
     bool ok = true;
-    ok &= (MH_CreateHook(swapVT[8],  &hkPresent,
+    ok &= (MH_CreateHook(swapVT[8], &hkPresent,
                          reinterpret_cast<void**>(&oPresent)) == MH_OK);
-    ok &= (MH_CreateHook(swapVT[13], &hkResizeBuffers,
-                         reinterpret_cast<void**>(&oResizeBuffers)) == MH_OK);
-    ok &= (MH_CreateHook(queueVT[10], &hkExecuteCommandLists,
-                         reinterpret_cast<void**>(&oExecute)) == MH_OK);
+    ok &= (MH_CreateHook(factoryVT[10], &hkCreateSwapChain,
+                         reinterpret_cast<void**>(&oCreateSwapChain)) == MH_OK);
+    ok &= (MH_CreateHook(factoryVT[15], &hkCreateSwapChainForHwnd,
+                         reinterpret_cast<void**>(&oCreateSwapChainForHwnd)) == MH_OK);
 
     if (!ok) { Log("FEJL: MH_CreateHook."); MH_Uninitialize(); return false; }
 
