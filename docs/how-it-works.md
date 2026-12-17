@@ -62,14 +62,14 @@ the menu left it rather than snapping back.
 
 ## The gate
 
-A byte the game sets while its radio wheel is open.
+Two conditions together: the radio-wheel button is held, and a byte the game
+sets while one of its selection wheels is open reads 1.
 
-On a pad the modifier is `D-Pad Left`, which *is* the game's radio-wheel
-button. On keyboard Vodka opens the wheel with whichever key `bindings.ini`
-maps to `DpadLeft` (`Left` by default), so the mod does not watch a modifier
-key at all: the flag is the modifier, and `↑` / `↓` adjust while it is set.
-Gating on "is the wheel open" means the mod is active exactly when the wheel
-is, and never on foot.
+The byte alone is not enough, because the weapon wheel and character select
+set it too. The button alone is not enough either, because `D-Pad Left` does
+other things outside a vehicle. The button is read as the game sees it, so it
+is `D-Pad Left` on a pad and whichever key `bindings.ini` maps to `DpadLeft`
+(`Left` by default) on keyboard.
 
 Controller buttons come from the pad state Vodka hands the game. Vodka merges
 every pad it supports, and keyboard keys bound to pad buttons, into one
@@ -81,5 +81,5 @@ the vehicle.
 
 If that byte ever reads something other than 0 or 1, the offset no longer
 points at the flag; the mod logs a warning and disables the gate rather than
-locking you out of the controls entirely. The keyboard then falls back to
-holding `Left` as the modifier.
+locking you out of the controls entirely. The radio-wheel button alone then
+acts as the modifier.

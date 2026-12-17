@@ -12,7 +12,7 @@ against 0 and 1.
 | Offset | Type | Meaning |
 |---|---|---|
 | `0x9F15E98` | `int32` | Master media volume, `0`–`10` |
-| `0x9E2FF10` | `byte`  | `1` while the radio wheel is open |
+| `0x9E2FF10` | `byte`  | `1` while a selection wheel is open (radio, weapon, character) |
 
 Equivalent gate offsets, if the one above ever stops working —
 all behave identically: `0xAA538C0`, `0xAB7955C`, `0x7BC8310`, `0x9189B90`.

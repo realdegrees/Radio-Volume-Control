@@ -43,12 +43,11 @@
 static const wchar_t* kModulePrefix  = L"larp-image-";
 static const uintptr_t kVolumeOffset = 0x9F15E98;
 
-// Byte flag, 1 while the game's own radio wheel is open. The wheel only opens
-// in a vehicle, so this gates the mod to exactly the moments the wheel is up.
-// On keyboard the flag is the modifier itself: Vodka opens the wheel with
-// whichever key bindings.ini maps to DpadLeft, and the flag follows that key
-// through any rebinding. Several other offsets behave identically if this one
-// ever breaks: 0xAA538C0, 0xAB7955C, 0x7BC8310.
+// Byte flag, 1 while one of the game's selection wheels is open: the radio
+// wheel, but also the weapon wheel and character select. Together with the
+// radio-wheel button being held it gates the mod to the radio wheel. Several
+// other offsets behave identically if this one ever breaks: 0xAA538C0,
+// 0xAB7955C, 0x7BC8310.
 static const uintptr_t kWheelOffset = 0x9E2FF10;
 
 static const int kVolumeMin = 0;
@@ -231,11 +230,11 @@ static PFN_GamepadState oGamepadState  = nullptr;
 static std::atomic<uint32_t> g_PadButtons{ 0 };
 static std::atomic<uint32_t> g_PadWithheld{ 0 };
 
-// Whether volume input is live: the wheel flag when it is usable, else the
-// wheel button itself.
+// Whether volume input is live: the radio-wheel button is held and a wheel is
+// open. The button is D-Pad Left as the game sees it, so it covers the pad and
+// whichever key bindings.ini maps to DpadLeft.
 static bool VolumeInputLive(uint32_t buttons) {
-    if (g_GateEnabled && g_WheelAddr) return RadioWheelOpen();
-    return (buttons & kPadLeft) != 0;
+    return (buttons & kPadLeft) != 0 && RadioWheelOpen();
 }
 
 // Y and B stay hidden from the game until they are released, so closing the
