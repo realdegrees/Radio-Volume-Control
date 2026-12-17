@@ -17,7 +17,7 @@ level, and fades out on its own.
 
 <br>
 
-<img src="docs/images/keybind-card.png" width="300" alt="Keybind card reading VOLUME above a Q key glyph and up and down arrows">
+<img src="docs/images/keybind-card.png" width="300" alt="Keybind card reading VOLUME above up and down arrow glyphs">
 
 **Keybind card** — sits in the top left for as long as the radio wheel is open,
 so the controls are there when you need them.
@@ -30,28 +30,29 @@ so the controls are there when you need them.
 
 | | Hold | Adjust |
 |---|---|---|
-| **Keyboard** | `Q` | `↑` / `↓` |
+| **Keyboard** | radio wheel key (`←` by default) | `↑` / `↓` |
 | **Controller** | `D-Pad Left` | `Y` / `B` |
 
-Those are the game's own radio-wheel button, so the mod is live only while that
-wheel is on screen — which means only while you're in a vehicle. It does
-nothing on foot.
+Hold is the game's own radio-wheel button, so the mod is live only while that
+wheel is on screen, which means only while you're in a vehicle. It does
+nothing on foot. On keyboard the wheel is opened by whichever key Vodka's
+`bindings.ini` maps to `DpadLeft`; rebinding it needs no change to the mod.
 
 ## Install
 
-**[Download the latest release](../../releases/latest)**, then copy four files
-into the loader's `bin` folder next to `larp.exe`, usually
-`%LOCALAPPDATA%\CNF-Larp-AMD\bin\`:
+This fork targets [Vodka](https://github.com/skuza-oss/vodka). Build it (see
+below), then copy four files into the `mods` folder beside `vodka.exe`:
 
 ```
-winmm.dll
+RadioVolumeControl.dll
 Oswald-SemiBold.ttf
 promptfont.ttf
 radio_style.ini
 ```
 
-Start the game as usual — no injector, no administrator rights. To uninstall,
-delete `winmm.dll`.
+Start the game as usual. Vodka loads every `.dll` in `mods` before the game
+starts. To uninstall, delete `RadioVolumeControl.dll` or switch it off on the
+launcher's Mods page.
 
 ## Styling
 
@@ -72,11 +73,13 @@ build.bat
 
 ## More
 
-- [How it works](docs/how-it-works.md) — the proxy DLL, the D3D12 hooks, the gate
-- [Offsets](docs/offsets.md) — what they are, how to re-find them after an update
+- [How it works](docs/how-it-works.md): loading, the D3D12 hooks, the gate
+- [Offsets](docs/offsets.md): what they are, how to re-find them after an update
 
-Built against loader build `amd-4.7.3`. On a different build the mod logs a
-warning and disables itself rather than misbehaving.
+The offsets were checked against the game image
+`larp-image-b99f876b74d4a77f.dll`. On a
+different game build the mod logs a warning to `radio_mod_log.txt` beside the
+DLL.
 
 ## Licence
 

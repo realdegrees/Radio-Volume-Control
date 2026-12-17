@@ -20,9 +20,9 @@
 
 // PromptFont glyphs, UTF-8.
 //   U+219E D-Pad Left   U+21D1 Xbox Y   U+21D2 Xbox B
-//   U+FF31 Key Q        U+23F6 Arrow Up U+23F7 Arrow Down
+//   U+23F6 Arrow Up     U+23F7 Arrow Down
 static const char* kPromptPad = "\xE2\x86\x9E  \xE2\x87\x91 / \xE2\x87\x92";
-static const char* kPromptKey = "\xEF\xBC\xB1  \xE2\x8F\xB6 / \xE2\x8F\xB7";
+static const char* kPromptKey = "\xE2\x8F\xB6 / \xE2\x8F\xB7";
 static const char* kPadUp     = "\xE2\x87\x91";   // Xbox Y
 static const char* kPadDown   = "\xE2\x87\x92";   // Xbox B
 static const char* kKeyUp     = "\xE2\x8F\xB6";   // Arrow Up
@@ -285,7 +285,6 @@ int main(int, char**)
             0x219E, 0x219E,   // D-Pad Left
             0x21D1, 0x21D2,   // Xbox Y, B
             0x23F6, 0x23F7,   // Arrow Up, Down
-            0xFF31, 0xFF31,   // Key Q
             0
         };
         ImFontConfig cfg;

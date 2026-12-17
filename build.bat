@@ -1,5 +1,5 @@
 @echo off
-REM Builds winmm.dll - the mod, as an auto-loading proxy DLL.
+REM Builds RadioVolumeControl.dll - the mod, as a Vodka native mod.
 REM Run from an "x64 Native Tools Command Prompt for VS 2022".
 REM
 REM Set IMGUI_DIR to your Dear ImGui checkout, or edit the default below.
@@ -22,12 +22,12 @@ if not exist build mkdir build
 
 cl /nologo /LD /O2 /EHa /DNOMINMAX /D_CRT_SECURE_NO_WARNINGS ^
    /I"%IMGUI_DIR%" /I"%IMGUI_DIR%\backends" /I"third_party\minhook\include" /I"src" ^
-   src\dllmain.cpp src\overlay_d3d12.cpp src\winmm_proxy.cpp ^
+   src\dllmain.cpp src\overlay_d3d12.cpp ^
    "%IMGUI_DIR%\imgui.cpp" "%IMGUI_DIR%\imgui_draw.cpp" "%IMGUI_DIR%\imgui_tables.cpp" "%IMGUI_DIR%\imgui_widgets.cpp" ^
    "%IMGUI_DIR%\backends\imgui_impl_win32.cpp" "%IMGUI_DIR%\backends\imgui_impl_dx12.cpp" ^
    third_party\minhook\src\hook.c third_party\minhook\src\buffer.c ^
    third_party\minhook\src\trampoline.c third_party\minhook\src\hde\hde64.c ^
-   /Fe:build\winmm.dll /Fo:build\ ^
+   /Fe:build\RadioVolumeControl.dll /Fo:build\ ^
    /link user32.lib d3d12.lib dxgi.lib d3dcompiler.lib
 
 if errorlevel 1 (
@@ -37,5 +37,5 @@ if errorlevel 1 (
 )
 
 echo.
-echo OK - build\winmm.dll
-echo Copy it, the two .ttf files and radio_style.ini into the game's bin folder.
+echo OK - build\RadioVolumeControl.dll
+echo Copy it, the two .ttf files and radio_style.ini into the mods folder beside vodka.exe.

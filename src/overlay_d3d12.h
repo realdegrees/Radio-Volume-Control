@@ -23,13 +23,13 @@ bool IsReady();
 // is picked up by the render thread on its next frame.
 void SetVolume(int volume, int maxVolume);
 
-// Called every tick with whether the radio-wheel modifier (Q / D-Pad Left) is
-// currently held. The overlay stays up while it is true and closes as soon as
+// Called every tick with whether the game's radio wheel is currently open.
+// The overlay stays up while it is true and closes as soon as
 // it goes false.
 void SetHeld(bool held);
 
 // Sets which input device's button prompt the overlay shows.
-// true = controller (D-Pad Left + Y / B), false = keyboard (Q + arrows).
+// true = controller (D-Pad Left + Y / B), false = keyboard (arrows).
 void SetController(bool usingController);
 
 } // namespace Overlay

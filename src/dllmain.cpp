@@ -9,8 +9,11 @@
 // The hash in the module name changes between game builds, so the module is
 // located by prefix rather than by its full name.
 //
-// Controls:
-//     Q + Arrow Up / Arrow Down          keyboard
+// Loaded by Vodka as a native mod: any .dll in the mods folder beside
+// vodka.exe is loaded before the game image is mapped.
+//
+// Controls, live while the game's radio wheel is open:
+//     Arrow Up / Arrow Down              keyboard
 //     D-Pad Left + Y / B                 controller (SDL3)
 //
 // Each step is one notch out of ten, i.e. 10%.
@@ -36,11 +39,16 @@ static const wchar_t* kModulePrefix  = L"larp-image-";
 static const uintptr_t kVolumeOffset = 0x9F15E98;
 
 // Byte flag, 1 while the game's own radio wheel is open. The wheel only opens
-// in a vehicle, and both our modifiers are the game's radio-wheel button
-// (controls.ini: radio_wheel = Q; D-Pad Left on a pad), so this gates the mod
-// to exactly the moments the wheel is up. Several other offsets behave
-// identically if this one ever breaks: 0xAA538C0, 0xAB7955C, 0x7BC8310.
+// in a vehicle, so this gates the mod to exactly the moments the wheel is up.
+// On keyboard the flag is the modifier itself: Vodka opens the wheel with
+// whichever key bindings.ini maps to DpadLeft, and the flag follows that key
+// through any rebinding. Several other offsets behave identically if this one
+// ever breaks: 0xAA538C0, 0xAB7955C, 0x7BC8310.
 static const uintptr_t kWheelOffset = 0x9E2FF10;
+
+// Keyboard modifier used only when the wheel flag is unusable: Vodka's default
+// DpadLeft binding.
+static const DWORD kFallbackHoldKey = VK_LEFT;
 
 static const int kVolumeMin = 0;
 static const int kVolumeMax = 10;
@@ -63,7 +71,7 @@ static HMODULE           g_SelfModule = nullptr;
 static std::atomic<int>  g_RadioVolume{ 5 };   // 0..10
 static std::atomic<bool> g_Running{ true };
 
-static std::atomic<bool> g_KeyQ{ false };
+static std::atomic<bool> g_KeyHold{ false };
 static std::atomic<bool> g_KeyUp{ false };
 static std::atomic<bool> g_KeyDown{ false };
 static HHOOK g_KeyboardHook = nullptr;
@@ -125,13 +133,13 @@ static LRESULT CALLBACK LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lP
         bool isUp   = (wParam == WM_KEYUP   || wParam == WM_SYSKEYUP);
 
         if (isDown) {
-            if      (kb->vkCode == 'Q')     g_KeyQ    = true;
-            else if (kb->vkCode == VK_UP)   g_KeyUp   = true;
-            else if (kb->vkCode == VK_DOWN) g_KeyDown = true;
+            if      (kb->vkCode == kFallbackHoldKey) g_KeyHold = true;
+            else if (kb->vkCode == VK_UP)           g_KeyUp   = true;
+            else if (kb->vkCode == VK_DOWN)         g_KeyDown = true;
         } else if (isUp) {
-            if      (kb->vkCode == 'Q')     g_KeyQ    = false;
-            else if (kb->vkCode == VK_UP)   g_KeyUp   = false;
-            else if (kb->vkCode == VK_DOWN) g_KeyDown = false;
+            if      (kb->vkCode == kFallbackHoldKey) g_KeyHold = false;
+            else if (kb->vkCode == VK_UP)           g_KeyUp   = false;
+            else if (kb->vkCode == VK_DOWN)         g_KeyDown = false;
         }
     }
     return CallNextHookEx(g_KeyboardHook, nCode, wParam, lParam);
@@ -352,14 +360,17 @@ static void ModThread() {
 
         bool padHeld = held;
 
-        if (g_KeyQ.load()) {
+        const bool gateUsable = g_GateEnabled && g_WheelAddr;
+        const bool wheelOpen  = RadioWheelOpen();
+
+        if (gateUsable ? wheelOpen : g_KeyHold.load()) {
             held = true;
             if (g_KeyUp.load())   up   = true;
             if (g_KeyDown.load()) down = true;
         }
 
         // Only act while the game's radio wheel is actually up.
-        if (!RadioWheelOpen()) held = false;
+        if (!wheelOpen) held = false;
 
         if (held) Overlay::SetController(padHeld);
 

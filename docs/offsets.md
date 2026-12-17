@@ -2,8 +2,12 @@
 
 All three are relative to the module whose name starts with `larp-image-`
 (the translated game image; the hash in its name changes between builds, so
-the mod matches on the prefix). They are specific to loader build
-`amd-4.7.3`.
+the mod matches on the prefix). They were found on loader build `amd-4.7.3`
+and are data addresses in the game's own image, so they follow the game
+build, not the loader. In `larp-image-b99f876b74d4a77f.dll`, the image Vodka
+maps, both land in `.data` and are referenced from code: the volume as slot 1
+of an `int32` table based at `0x9F15E94`, the wheel flag as a byte compared
+against 0 and 1.
 
 | Offset | Type | Meaning |
 |---|---|---|
@@ -19,7 +23,7 @@ The settings screen's copy is **not** it. That one is a cache: writing to it
 changes nothing audible, and opening the settings screen overwrites it from
 the master. The master is a static address, which is what makes it usable.
 
-With Cheat Engine attached to `larp.exe`:
+With Cheat Engine attached to `vodka.exe`:
 
 1. Set Media to `6`, leave the settings page. Scan `4 Bytes`, `Exact Value`, `6`.
 2. Media `3`, leave. Next scan `3`.
