@@ -1,3 +1,10 @@
+> [!NOTE]
+> This is a fork of [SpurgtFuglen/Radio-Volume-Control](https://github.com/SpurgtFuglen/Radio-Volume-Control)
+> ported to [Vodka](https://github.com/skuza-oss/vodka). It loads from Vodka's
+> `mods` folder instead of as a `winmm.dll` proxy. On keyboard the hold key is
+> Vodka's radio-wheel key (`←` by default) instead of `Q`; controller buttons
+> are unchanged.
+
 <div align="center">
 
 # Radio Volume Control
