@@ -48,7 +48,7 @@ static const uintptr_t kWheelOffset = 0x9E2FF10;
 
 // Keyboard modifier used only when the wheel flag is unusable: Vodka's default
 // DpadLeft binding.
-static const DWORD kFallbackHoldKey = VK_LEFT;
+static const int kFallbackHoldKey = VK_LEFT;
 
 static const int kVolumeMin = 0;
 static const int kVolumeMax = 10;
@@ -70,11 +70,6 @@ static const bool kEnforceEveryTick = false;
 static HMODULE           g_SelfModule = nullptr;
 static std::atomic<int>  g_RadioVolume{ 5 };   // 0..10
 static std::atomic<bool> g_Running{ true };
-
-static std::atomic<bool> g_KeyHold{ false };
-static std::atomic<bool> g_KeyUp{ false };
-static std::atomic<bool> g_KeyDown{ false };
-static HHOOK g_KeyboardHook = nullptr;
 
 static volatile int* g_VolumeAddr = nullptr;
 static volatile unsigned char* g_WheelAddr = nullptr;
@@ -126,34 +121,8 @@ static void LoadConfig() {
 
 // --- keyboard --------------------------------------------------------------
 
-static LRESULT CALLBACK LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lParam) {
-    if (nCode == HC_ACTION) {
-        KBDLLHOOKSTRUCT* kb = (KBDLLHOOKSTRUCT*)lParam;
-        bool isDown = (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN);
-        bool isUp   = (wParam == WM_KEYUP   || wParam == WM_SYSKEYUP);
-
-        if (isDown) {
-            if      (kb->vkCode == kFallbackHoldKey) g_KeyHold = true;
-            else if (kb->vkCode == VK_UP)           g_KeyUp   = true;
-            else if (kb->vkCode == VK_DOWN)         g_KeyDown = true;
-        } else if (isUp) {
-            if      (kb->vkCode == kFallbackHoldKey) g_KeyHold = false;
-            else if (kb->vkCode == VK_UP)           g_KeyUp   = false;
-            else if (kb->vkCode == VK_DOWN)         g_KeyDown = false;
-        }
-    }
-    return CallNextHookEx(g_KeyboardHook, nCode, wParam, lParam);
-}
-
-static void HookThread() {
-    g_KeyboardHook = SetWindowsHookExW(WH_KEYBOARD_LL, LowLevelKeyboardProc,
-                                       GetModuleHandle(nullptr), 0);
-    MSG msg;
-    while (g_Running && GetMessage(&msg, nullptr, 0, 0)) {
-        TranslateMessage(&msg);
-        DispatchMessage(&msg);
-    }
-    if (g_KeyboardHook) UnhookWindowsHookEx(g_KeyboardHook);
+static bool KeyDown(int vk) {
+    return GetAsyncKeyState(vk) < 0;
 }
 
 // --- SDL3 controller -------------------------------------------------------
@@ -294,7 +263,6 @@ static void StepVolume(int delta) {
 
 static void ModThread() {
     LoadConfig();
-    std::thread(HookThread).detach();
     InitSDL3Controller();
 
     // The game module may not be mapped yet when we are injected.
@@ -363,10 +331,10 @@ static void ModThread() {
         const bool gateUsable = g_GateEnabled && g_WheelAddr;
         const bool wheelOpen  = RadioWheelOpen();
 
-        if (gateUsable ? wheelOpen : g_KeyHold.load()) {
+        if (gateUsable ? wheelOpen : KeyDown(kFallbackHoldKey)) {
             held = true;
-            if (g_KeyUp.load())   up   = true;
-            if (g_KeyDown.load()) down = true;
+            if (KeyDown(VK_UP))   up   = true;
+            if (KeyDown(VK_DOWN)) down = true;
         }
 
         // Only act while the game's radio wheel is actually up.
