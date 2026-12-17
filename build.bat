@@ -28,7 +28,7 @@ cl /nologo /LD /O2 /EHa /DNOMINMAX /D_CRT_SECURE_NO_WARNINGS ^
    third_party\minhook\src\hook.c third_party\minhook\src\buffer.c ^
    third_party\minhook\src\trampoline.c third_party\minhook\src\hde\hde64.c ^
    /Fe:build\RadioVolumeControl.dll /Fo:build\ ^
-   /link user32.lib d3d12.lib dxgi.lib d3dcompiler.lib setupapi.lib hid.lib
+   /link user32.lib d3d12.lib dxgi.lib d3dcompiler.lib setupapi.lib
 
 if errorlevel 1 (
     echo.

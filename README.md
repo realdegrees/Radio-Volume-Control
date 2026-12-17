@@ -31,8 +31,7 @@ so the controls are there when you need them.
 | | Hold | Adjust |
 |---|---|---|
 | **Keyboard** | radio wheel key (`←` by default) | `↑` / `↓` |
-| **Xbox controller** | `D-Pad Left` | `Y` / `B` |
-| **PlayStation controller** | `D-Pad Left` | `Triangle` / `Circle` |
+| **Controller** | `D-Pad Left` | `Y` / `B` (`Triangle` / `Circle`) |
 
 Hold is the game's own radio-wheel button, so the mod is live only while that
 wheel is on screen, which means only while you're in a vehicle. It does

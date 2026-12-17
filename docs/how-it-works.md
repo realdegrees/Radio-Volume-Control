@@ -71,9 +71,13 @@ key at all: the flag is the modifier, and `↑` / `↓` adjust while it is set.
 Gating on "is the wheel open" means the mod is active exactly when the wheel
 is, and never on foot.
 
-Xbox pads are read through Vodka's `SDL3.dll`. Vodka keeps SDL away from
-PlayStation pads and reads them over HID itself, so the mod reads the same HID
-input reports for a DualShock 4 or DualSense.
+Controller buttons come from the pad state Vodka hands the game. Vodka merges
+every pad it supports, and keyboard keys bound to pad buttons, into one
+GameInput reading; the mod patches the `GetGamepadState` slot of Vodka's
+reading table, which it finds by the table's shape rather than by an address.
+While the wheel is open `Y` and `B` are removed from what the game sees, and
+stay removed until released, so they adjust the volume without also leaving
+the vehicle.
 
 If that byte ever reads something other than 0 or 1, the offset no longer
 points at the flag; the mod logs a warning and disables the gate rather than
